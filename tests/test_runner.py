@@ -288,7 +288,7 @@ class RunnerTests(unittest.TestCase):
                 run = json.loads(raw.splitlines()[0])
                 self.assertEqual(run["event"], "run")
                 self.assertEqual(run["settings"], {**asdict(settings), "ollama_url": expected})
-                self.assertNotIn("SYNTHETIC_", raw)
+                self.assertNotIn("SYNTHETIC_", raw.upper())
                 self.assertEqual(settings.ollama_url, url)
                 self.assertEqual(client.urls, [url, url, url])
 
@@ -301,7 +301,8 @@ class RunnerTests(unittest.TestCase):
 
         normal_url = "https://example.invalid"
         cases = [
-            ("SYNTHETIC_TOKEN@127.0.0.1:11434/x", None, "Ollama request or response is invalid"),
+            ("SYNTHETIC_TOKEN@example.invalid/x", None, "Ollama request or response is invalid"),
+            ("SYNTHETIC_TOKEN@127.0.0.1:11434/x", urllib.error.URLError("synthetic_token"), "Ollama connection failed"),
             ("https://example.invalid:SYNTHETIC_PORT", http.client.InvalidURL("SYNTHETIC_PORT"), "Ollama connection failed"),
             (normal_url, urllib.error.URLError("SYNTHETIC_REASON"), "Ollama connection failed"),
             (normal_url, urllib.error.HTTPError(normal_url, 400, "SYNTHETIC_STATUS", {}, io.BytesIO(b"SYNTHETIC_BODY")), "Ollama HTTP 400"),
@@ -319,7 +320,7 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(str(raised.exception), expected)
                 self.assertTrue(raised.exception.__suppress_context__)
                 raw = path.read_text(encoding="utf-8")
-                self.assertNotIn("SYNTHETIC_", raw)
+                self.assertNotIn("SYNTHETIC_", raw.upper())
                 node = next(e for e in map(json.loads, raw.splitlines()) if e["event"] == "node")
                 self.assertEqual(node["error"], expected)
                 self.assertEqual(next(e for e in events if e["event"] == "node")["error"], expected)
