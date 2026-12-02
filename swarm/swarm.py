@@ -280,9 +280,11 @@ class ExperimentCancelled(RuntimeError):
     """Raised after a cooperative cancellation request reaches a safe boundary."""
 
 
-def readout_prompt(original_prompt: str, recent_generations: Sequence[Sequence[str]]) -> str:
-    sections = [f"Generation {index}:\n" + "\n".join(values) for index, values in enumerate(recent_generations, 1)]
-    return "【元の問い】\n" + original_prompt + "\n\n" + "\n\n".join(sections)
+def readout_prompt(
+    original_prompt: str, recent_generations: Sequence[Sequence[str]], start_generation: int = 1
+) -> str:
+    sections = [f"Generation {index}:\n" + "\n".join(values) for index, values in enumerate(recent_generations, start_generation)]
+    return f"【元の問い】\n{original_prompt}\n\n【観測世代数】\n{len(recent_generations)}世代\n\n" + "\n\n".join(sections)
 
 
 def finalizer_prompt(original_prompt: str, readouts: Sequence[str]) -> str:
@@ -290,9 +292,9 @@ def finalizer_prompt(original_prompt: str, readouts: Sequence[str]) -> str:
     return "【元の問い】\n" + original_prompt + "\n\n【観測記録】\n" + records
 
 
-READOUT_SYSTEM_PROMPT = """以下は同じ問いについて生成された群体AIの直近5世代分の出力である。
+READOUT_SYSTEM_PROMPT = """以下は同じ問いについて生成された群体AIの観測対象世代の出力である。
 
-この5世代で現れている主要な思考内容、変化、現在残っている有力な考えを簡潔にまとめよ。
+与えられた世代で現れている主要な思考内容、変化、現在残っている有力な考えを簡潔にまとめよ。
 
 新しい推論を追加せず、与えられた内容の観測・要約に限定せよ。"""
 
@@ -392,9 +394,10 @@ async def run_experiment(
                 else generation % settings.readout_interval
             )
             recent = generations[-batch_size:]
+            generation_start = generation - len(recent) + 1
             response = await client.generate(
                 readout_system_prompt,
-                readout_prompt(original_prompt, recent),
+                readout_prompt(original_prompt, recent, generation_start),
                 observer_settings,
                 settings.readout_max_chars,
             )
@@ -402,7 +405,7 @@ async def run_experiment(
             readouts.append(readout)
             readout_event = {
                 "event": "readout",
-                "generation_start": generation - len(recent) + 1,
+                "generation_start": generation_start,
                 "generation_end": generation,
                 "readout": readout,
                 "metadata": response.metadata,
@@ -411,7 +414,7 @@ async def run_experiment(
             if event_callback is not None:
                 event_callback(readout_event)
             if progress_callback is not None:
-                progress_callback(f"=== READOUT {generation - len(recent) + 1}-{generation} ===\n{readout}")
+                progress_callback(f"=== READOUT {generation_start}-{generation} ===\n{readout}")
             raise_if_cancelled()
 
     raise_if_cancelled()

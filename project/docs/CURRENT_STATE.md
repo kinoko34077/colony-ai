@@ -14,6 +14,7 @@ Last verified: 2026-09-27 — GUI long-run lifecycle maintenance
 - GUI Stop control and frozen captured run configuration while an experiment is active
 - Generation-level live UI updates instead of one Tk callback/full-history rewrite per node
 - Conditional output auto-follow: manual scrollback is preserved unless the view was already at the bottom
+- Readout includes every completed generation, including the final partial batch; its input uses the actual batch size and global generation numbers, with custom system prompts preserved.
 
 ## Default state
 

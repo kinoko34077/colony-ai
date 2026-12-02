@@ -5,6 +5,8 @@ import time
 import unittest
 from pathlib import Path
 
+from swarm.swarm import READOUT_SYSTEM_PROMPT
+
 
 class FakeClient:
     def __init__(self):
@@ -13,7 +15,7 @@ class FakeClient:
 
     async def generate(self, system_prompt, user_prompt, settings, max_chars=None):
         self.calls.append((system_prompt, user_prompt, max_chars))
-        if "直近5世代分" in system_prompt:
+        if system_prompt == READOUT_SYSTEM_PROMPT:
             return type("Response", (), {"content": "観測された変化", "metadata": {"eval_count": 3}})()
         if "観測記録全体" in system_prompt:
             return type("Response", (), {"content": "最終回答", "metadata": {"eval_count": 4}})()
@@ -82,7 +84,7 @@ class RunnerTests(unittest.TestCase):
                 self.observer_contexts = []
 
             async def generate(self, system_prompt, user_prompt, settings, max_chars=None):
-                if "直近5世代分" in system_prompt or "観測記録全体" in system_prompt:
+                if system_prompt == READOUT_SYSTEM_PROMPT or "観測記録全体" in system_prompt:
                     self.observer_contexts.append(settings.num_ctx)
                 return await super().generate(system_prompt, user_prompt, settings, max_chars)
 
@@ -144,7 +146,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual([len(g) for g in result.generations], [2, 2, 2])
         self.assertEqual(len(result.readouts), 2)
         self.assertEqual(result.final_answer, "最終回答")
-        node_prompts = [user for system, user, _ in client.calls if "観測記録全体" not in system and "直近5世代分" not in system]
+        node_prompts = [user for system, user, _ in client.calls if "観測記録全体" not in system and system != READOUT_SYSTEM_PROMPT]
         self.assertTrue(node_prompts)
         self.assertTrue(all("観測された変化" not in prompt for prompt in node_prompts))
 
@@ -154,8 +156,8 @@ class RunnerTests(unittest.TestCase):
         class DistinctReadouts(FakeClient):
             async def generate(self, system_prompt, user_prompt, settings, max_chars=None):
                 response = await super().generate(system_prompt, user_prompt, settings, max_chars)
-                if "直近5世代分" in system_prompt:
-                    response.content = f"batch-{sum('直近5世代分' in call[0] for call in self.calls)}-summary"
+                if system_prompt == READOUT_SYSTEM_PROMPT:
+                    response.content = f"batch-{sum(call[0] == READOUT_SYSTEM_PROMPT for call in self.calls)}-summary"
                 return response
 
         for count, expected in [(7, [(1, 5), (6, 7)]), (2, [(1, 2)]), (10, [(1, 5), (6, 10)])]:
@@ -175,7 +177,7 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual([(e["generation_start"], e["generation_end"]) for e in records], expected)
                 self.assertEqual([e for e in callbacks if e["event"] == "readout"], records)
                 self.assertEqual(len(result.readouts), len(expected))
-                observer_inputs = [user for system, user, _ in client.calls if "直近5世代分" in system]
+                observer_inputs = [user for system, user, _ in client.calls if system == READOUT_SYSTEM_PROMPT]
                 self.assertEqual(len(observer_inputs), len(expected))
                 for user, (start, end) in zip(observer_inputs, expected):
                     self.assertEqual(user.count("Generation "), end - start + 1)
@@ -188,6 +190,42 @@ class RunnerTests(unittest.TestCase):
                     self.assertEqual(final_inputs[0].count(readout), 1)
                 self.assertEqual(len([line for line in progress if line.startswith("=== READOUT ")]), len(expected))
                 self.assertEqual(events[-1]["event"], "complete")
+
+    def test_readout_prompt_describes_actual_batches_and_preserves_custom_system_prompt(self):
+        from swarm.swarm import GenerationResponse, READOUT_SYSTEM_PROMPT, Settings, run_experiment
+
+        class RecordingClient:
+            def __init__(self):
+                self.readout_calls = []
+
+            async def generate(self, system_prompt, user_prompt, settings, max_chars=None):
+                if max_chars == 97:
+                    self.readout_calls.append((system_prompt, user_prompt))
+                return GenerationResponse(content="短文")
+
+        for interval, count in [(3, 8), (5, 10), (10, 23), (10, 2)]:
+            for custom in (None, "独自の観測指示をそのまま保持する"):
+                with self.subTest(interval=interval, count=count, custom=custom):
+                    client = RecordingClient()
+                    with tempfile.TemporaryDirectory() as directory:
+                        asyncio.run(run_experiment(
+                            "問い", Settings(node_count=1, max_generations=count,
+                            readout_interval=interval, readout_max_chars=97),
+                            client, Path(directory) / "run.jsonl", seed=1,
+                            readout_system_prompt=custom,
+                        ))
+                    starts = list(range(1, count + 1, interval))
+                    self.assertEqual(len(client.readout_calls), len(starts))
+                    for (system, user), start in zip(client.readout_calls, starts):
+                        end = min(start + interval - 1, count)
+                        self.assertEqual(system, custom if custom is not None else READOUT_SYSTEM_PROMPT)
+                        if custom is None:
+                            self.assertNotIn("5世代", system)
+                        self.assertIn(f"【観測世代数】\n{end - start + 1}世代", user)
+                        self.assertEqual(
+                            [line for line in user.splitlines() if line.startswith("Generation ")],
+                            [f"Generation {generation}:" for generation in range(start, end + 1)],
+                        )
 
     def test_finalizer_receives_original_prompt_and_all_readouts(self):
         from swarm.swarm import Settings, run_experiment

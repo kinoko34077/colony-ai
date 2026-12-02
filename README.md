@@ -39,7 +39,7 @@ python -m swarm.swarm --prompt-file .\question.txt --generations 10 --nodes 100
 
 Readout周期を短くして小規模 smoke を行う場合は `--readout-interval 2` のように指定できます。
 
-実行中は世代進行と5世代ごとのReadoutを表示し、生ノード出力は `logs/*.jsonl` に保存します。JSONLには設定、ノードのサンプル・raw/normalized出力、Readout、Finalizer、経過時間を記録します。
+実行中は世代進行と設定周期（既定5世代）ごと・最終端数区間のReadoutを表示し、生ノード出力は `logs/*.jsonl` に保存します。JSONLには設定、ノードのサンプル・raw/normalized出力、Readout、Finalizer、経過時間を記録します。
 
 ## 最小GUI
 
@@ -47,7 +47,7 @@ Readout周期を短くして小規模 smoke を行う場合は `--readout-interv
 python -m swarm.gui
 ```
 
-GUIでは問い、世代数、ノード数、seed、モデル、Ollama URLを確認・変更できます。画面は左に各世代内の各ノードの直接出力、右に5世代ごとのReadout、下にFinalizerの最終出力を表示します。実験本体はCLIと同じ関数を使用します。
+GUIでは問い、世代数、ノード数、seed、モデル、Ollama URLを確認・変更できます。画面は左に各世代内の各ノードの直接出力、右に設定周期ごと・最終端数区間のReadout、下にFinalizerの最終出力を表示します。実験本体はCLIと同じ関数を使用します。
 
 システムプロンプトはGUI上部の「ノード」「Readout」「Finalizer」タブで個別に編集できます。Readout文字数上限とFinalizer文字数上限も指定できます。空欄なら文字数での追加制限はなく、Ollamaの `num_predict=24` は共通で適用されます。
 
