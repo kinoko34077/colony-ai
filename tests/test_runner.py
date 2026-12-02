@@ -189,6 +189,42 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(len([line for line in progress if line.startswith("=== READOUT ")]), len(expected))
                 self.assertEqual(events[-1]["event"], "complete")
 
+    def test_readout_prompt_describes_actual_batches_and_preserves_custom_system_prompt(self):
+        from swarm.swarm import GenerationResponse, READOUT_SYSTEM_PROMPT, Settings, run_experiment
+
+        class RecordingClient:
+            def __init__(self):
+                self.readout_calls = []
+
+            async def generate(self, system_prompt, user_prompt, settings, max_chars=None):
+                if max_chars == 97:
+                    self.readout_calls.append((system_prompt, user_prompt))
+                return GenerationResponse(content="短文")
+
+        for interval, count in [(3, 8), (5, 10), (10, 23), (10, 2)]:
+            for custom in (None, "独自の観測指示をそのまま保持する"):
+                with self.subTest(interval=interval, count=count, custom=custom):
+                    client = RecordingClient()
+                    with tempfile.TemporaryDirectory() as directory:
+                        asyncio.run(run_experiment(
+                            "問い", Settings(node_count=1, max_generations=count,
+                            readout_interval=interval, readout_max_chars=97),
+                            client, Path(directory) / "run.jsonl", seed=1,
+                            readout_system_prompt=custom,
+                        ))
+                    starts = list(range(1, count + 1, interval))
+                    self.assertEqual(len(client.readout_calls), len(starts))
+                    for (system, user), start in zip(client.readout_calls, starts):
+                        end = min(start + interval - 1, count)
+                        self.assertEqual(system, custom if custom is not None else READOUT_SYSTEM_PROMPT)
+                        if custom is None:
+                            self.assertNotIn("5世代", system)
+                        self.assertIn(f"【観測世代数】\n{end - start + 1}世代", user)
+                        self.assertEqual(
+                            [line for line in user.splitlines() if line.startswith("Generation ")],
+                            [f"Generation {generation}:" for generation in range(start, end + 1)],
+                        )
+
     def test_finalizer_receives_original_prompt_and_all_readouts(self):
         from swarm.swarm import Settings, run_experiment
 
