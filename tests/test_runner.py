@@ -247,6 +247,47 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("問いを保持", finalizer_calls[0][1])
         self.assertEqual(finalizer_calls[0][1].count("観測された変化"), 2)
 
+    def test_run_log_projects_ollama_url_without_changing_live_settings(self):
+        from dataclasses import asdict
+        from swarm.swarm import Settings, run_experiment
+
+        class SettingsRecordingClient(FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.urls = []
+
+            async def generate(self, system_prompt, user_prompt, settings, max_chars=None):
+                self.urls.append(settings.ollama_url)
+                return await super().generate(system_prompt, user_prompt, settings, max_chars)
+
+        cases = [
+            ("http://127.0.0.1:11434", "http://127.0.0.1:11434"),
+            ("https://example.invalid:8443/ollama", "https://example.invalid:8443/ollama"),
+            ("http://[::1]:11434", "http://[::1]:11434"),
+            ("https://SYNTHETIC_USER:SYNTHETIC_PASS@example.invalid/ollama", "https://example.invalid/ollama"),
+            ("https://example.invalid/ollama?key=SYNTHETIC_QUERY", "https://example.invalid/ollama"),
+            ("https://example.invalid/ollama#SYNTHETIC_FRAGMENT", "https://example.invalid/ollama"),
+            ("https://SYNTHETIC_USER@[::1]:8443/ollama?SYNTHETIC_QUERY#SYNTHETIC_FRAGMENT", "https://[::1]:8443/ollama"),
+            ("https://[SYNTHETIC_BAD", "[redacted-invalid-url]"),
+            ("https://example.invalid:SYNTHETIC_PORT", "[redacted-invalid-url]"),
+            ("SYNTHETIC_NOT_A_URL", "[redacted-invalid-url]"),
+            ("https://example.invalid/ S Y N T H E T I C", "[redacted-invalid-url]"),
+        ]
+        for url, expected in cases:
+            with self.subTest(url=url):
+                client = SettingsRecordingClient()
+                settings = Settings(node_count=1, max_generations=1, readout_interval=1, ollama_url=url)
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "run.jsonl"
+                    asyncio.run(run_experiment("問い", settings, client, path, seed=3))
+                    raw = path.read_text(encoding="utf-8")
+                run = json.loads(raw.splitlines()[0])
+                self.assertEqual(run["event"], "run")
+                self.assertEqual(run["settings"], {**asdict(settings), "ollama_url": expected})
+                self.assertNotIn("SYNTHETIC_", raw)
+                self.assertEqual(settings.ollama_url, url)
+                self.assertEqual(client.urls, [url, url, url])
+
     def test_jsonl_contains_run_node_readout_finalizer_and_completion_events(self):
         from swarm.swarm import Settings, run_experiment
 

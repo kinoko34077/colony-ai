@@ -9,6 +9,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -191,6 +192,32 @@ async def run_generation(
     return await asyncio.gather(*(run_node(index) for index in range(settings.node_count)))
 
 
+def _settings_for_log(settings: Settings) -> dict[str, Any]:
+    """Project URL credentials out of the run record, not the live settings."""
+    record = asdict(settings)
+    url = settings.ollama_url
+    try:
+        if (
+            not isinstance(url, str)
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url)
+            or "\\" in url
+        ):
+            raise ValueError("invalid URL")
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("invalid URL")
+        # Accessing port validates it even though we preserve its spelling.
+        _ = parts.port
+        if "@" in parts.netloc or parts.query or parts.fragment:
+            record["ollama_url"] = urllib.parse.urlunsplit((
+                parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", "",
+            ))
+    except ValueError:
+        # Never persist a malformed URL that cannot be safely projected.
+        record["ollama_url"] = "[redacted-invalid-url]"
+    return record
+
+
 class JsonlLogger:
     """Append-only experiment event logger."""
 
@@ -327,7 +354,7 @@ async def run_experiment(
     readout_system_prompt = readout_system_prompt or READOUT_SYSTEM_PROMPT
     finalizer_system_prompt = finalizer_system_prompt or FINALIZER_SYSTEM_PROMPT
     started = time.perf_counter()
-    logger.write({"event": "run", "settings": asdict(settings), "random_seed": seed})
+    logger.write({"event": "run", "settings": _settings_for_log(settings), "random_seed": seed})
     generations: list[list[str]] = []
     readouts: list[str] = []
     generation_elapsed: list[float] = []
