@@ -4,6 +4,7 @@ import asyncio
 import argparse
 import json
 import inspect
+import http.client
 import random
 import re
 import sys
@@ -279,20 +280,28 @@ class OllamaClient:
 
     def _request_json(self, method: str, path: str, payload: dict[str, Any] | None) -> dict[str, Any]:
         body = None if payload is None else json.dumps(payload).encode("utf-8")
-        request = urllib.request.Request(
-            self.base_url + path,
-            data=body,
-            method=method,
-            headers={"Content-Type": "application/json"} if body is not None else {},
-        )
         try:
+            request = urllib.request.Request(
+                self.base_url + path,
+                data=body,
+                method=method,
+                headers={"Content-Type": "application/json"} if body is not None else {},
+            )
             with urllib.request.urlopen(request, timeout=120) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"Ollama HTTP {exc.code}: {detail}") from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError(f"Ollama connection failed: {exc.reason}") from exc
+            # Provider error bodies may echo connection data or prompts.
+            status = exc.code
+            try:
+                exc.close()
+            except OSError:
+                pass
+            raise RuntimeError(f"Ollama HTTP {status}") from None
+        except (OSError, http.client.HTTPException):
+            # Transport reasons can contain URL fragments, including userinfo.
+            raise RuntimeError("Ollama connection failed") from None
+        except ValueError:
+            raise RuntimeError("Ollama request or response is invalid") from None
 
 
 @dataclass
