@@ -247,6 +247,84 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("問いを保持", finalizer_calls[0][1])
         self.assertEqual(finalizer_calls[0][1].count("観測された変化"), 2)
 
+    def test_run_log_projects_ollama_url_without_changing_live_settings(self):
+        from dataclasses import asdict
+        from swarm.swarm import Settings, run_experiment
+
+        class SettingsRecordingClient(FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.urls = []
+
+            async def generate(self, system_prompt, user_prompt, settings, max_chars=None):
+                self.urls.append(settings.ollama_url)
+                return await super().generate(system_prompt, user_prompt, settings, max_chars)
+
+        cases = [
+            ("http://127.0.0.1:11434", "http://127.0.0.1:11434"),
+            ("https://example.invalid:8443/ollama", "https://example.invalid:8443/ollama"),
+            ("http://[::1]:11434", "http://[::1]:11434"),
+            ("https://SYNTHETIC_USER:SYNTHETIC_PASS@example.invalid/ollama", "https://example.invalid/ollama"),
+            ("https://example.invalid/ollama?key=SYNTHETIC_QUERY", "https://example.invalid/ollama"),
+            ("https://example.invalid/ollama#SYNTHETIC_FRAGMENT", "https://example.invalid/ollama"),
+            ("https://SYNTHETIC_USER@[::1]:8443/ollama?SYNTHETIC_QUERY#SYNTHETIC_FRAGMENT", "https://[::1]:8443/ollama"),
+            ("https://[SYNTHETIC_BAD", "[redacted-invalid-url]"),
+            ("https://example.invalid:SYNTHETIC_PORT", "[redacted-invalid-url]"),
+            ("SYNTHETIC_NOT_A_URL", "[redacted-invalid-url]"),
+            ("https://user:SYNTHETIC_P@ASS@example.invalid/ollama", "https://example.invalid/ollama"),
+            (None, "[redacted-invalid-url]"),
+            ("https://example.invalid/\x00SYNTHETIC_CONTROL", "[redacted-invalid-url]"),
+            ("https://example.invalid/\\SYNTHETIC_BACKSLASH", "[redacted-invalid-url]"),
+            ("https://example.invalid/ S Y N T H E T I C", "[redacted-invalid-url]"),
+        ]
+        for url, expected in cases:
+            with self.subTest(url=url):
+                client = SettingsRecordingClient()
+                settings = Settings(node_count=1, max_generations=1, readout_interval=1, ollama_url=url)
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "run.jsonl"
+                    asyncio.run(run_experiment("問い", settings, client, path, seed=3))
+                    raw = path.read_text(encoding="utf-8")
+                run = json.loads(raw.splitlines()[0])
+                self.assertEqual(run["event"], "run")
+                self.assertEqual(run["settings"], {**asdict(settings), "ollama_url": expected})
+                self.assertNotIn("SYNTHETIC_", raw.upper())
+                self.assertEqual(settings.ollama_url, url)
+                self.assertEqual(client.urls, [url, url, url])
+
+    def test_ollama_transport_errors_do_not_persist_raw_url_or_provider_body(self):
+        import http.client
+        import io
+        import urllib.error
+        from unittest.mock import patch
+        from swarm.swarm import OllamaClient, Settings, run_experiment
+
+        normal_url = "https://example.invalid"
+        cases = [
+            ("SYNTHETIC_TOKEN@example.invalid/x", None, "Ollama request or response is invalid"),
+            ("SYNTHETIC_TOKEN@127.0.0.1:11434/x", urllib.error.URLError("synthetic_token"), "Ollama connection failed"),
+            ("https://example.invalid:SYNTHETIC_PORT", http.client.InvalidURL("SYNTHETIC_PORT"), "Ollama connection failed"),
+            (normal_url, urllib.error.URLError("SYNTHETIC_REASON"), "Ollama connection failed"),
+            (normal_url, urllib.error.HTTPError(normal_url, 400, "SYNTHETIC_STATUS", {}, io.BytesIO(b"SYNTHETIC_BODY")), "Ollama HTTP 400"),
+        ]
+        for url, error, expected in cases:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "run.jsonl"
+                settings = Settings(node_count=1, max_generations=1, readout_interval=1, ollama_url=url)
+                events = []
+                with patch("urllib.request.urlopen", side_effect=error or AssertionError("unexpected transport")) as opener:
+                    with self.assertRaises(RuntimeError) as raised:
+                        asyncio.run(run_experiment("問い", settings, OllamaClient(url), path, seed=3, event_callback=events.append))
+                    if error is None:
+                        opener.assert_not_called()
+                self.assertEqual(str(raised.exception), expected)
+                self.assertTrue(raised.exception.__suppress_context__)
+                raw = path.read_text(encoding="utf-8")
+                self.assertNotIn("SYNTHETIC_", raw.upper())
+                node = next(e for e in map(json.loads, raw.splitlines()) if e["event"] == "node")
+                self.assertEqual(node["error"], expected)
+                self.assertEqual(next(e for e in events if e["event"] == "node")["error"], expected)
+
     def test_jsonl_contains_run_node_readout_finalizer_and_completion_events(self):
         from swarm.swarm import Settings, run_experiment
 
