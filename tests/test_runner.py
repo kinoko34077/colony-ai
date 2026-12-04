@@ -75,6 +75,31 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(events[-1]["event"], "finalizer")
         self.assertLess(events.index(next(event for event in events if event["event"] == "node")), events.index(next(event for event in events if event["event"] == "generation")))
 
+    def test_generation_callback_cannot_mutate_retained_or_next_generation_outputs(self):
+        from swarm.swarm import Settings, run_experiment
+
+        client = FakeClient()
+
+        def callback(event):
+            if event["event"] == "generation":
+                event["outputs"][:] = ["callback mutation"]
+
+        with tempfile.TemporaryDirectory() as directory:
+            result = asyncio.run(run_experiment(
+                "問い", Settings(node_count=2, max_generations=3, readout_interval=2),
+                client, Path(directory) / "run.jsonl", seed=7, event_callback=callback,
+            ))
+
+        self.assertEqual(result.generations, [
+            ["ノード1", "ノード2"], ["ノード3", "ノード4"], ["ノード5", "ノード6"],
+        ])
+        node_prompts = [
+            user for system, user, _ in client.calls
+            if system != READOUT_SYSTEM_PROMPT and "観測記録全体" not in system
+        ]
+        self.assertTrue(all("callback mutation" not in user for user in node_prompts))
+        self.assertIn("前世代から取得した断片", node_prompts[2])
+
     def test_observer_calls_use_context_large_enough_for_a_full_generation(self):
         from swarm.swarm import Settings, run_experiment
 
