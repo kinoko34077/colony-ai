@@ -50,6 +50,29 @@ class SwarmCoreTests(unittest.TestCase):
         self.assertTrue(set(first).issubset(previous))
         self.assertEqual(sample_previous(["only"], random.Random(1), 1, 4), ["only"])
 
+    def test_sample_previous_reuses_immutable_snapshot_and_preserves_random_state(self):
+        from swarm.swarm import sample_previous
+
+        class RecordingRandom(random.Random):
+            def sample(self, population, k, *, counts=None):
+                self.population = population
+                return super().sample(population, k, counts=counts)
+
+        for size in (1, 5, 100, 1000):
+            snapshot = tuple(str(index) for index in range(size))
+            for minimum, maximum in ((0, 0), (1, 4), (2, 50)):
+                for seed in (0, 7, 41):
+                    with self.subTest(size=size, minimum=minimum, maximum=maximum, seed=seed):
+                        expected_rng = random.Random(seed)
+                        upper = min(maximum, size)
+                        count = expected_rng.randint(min(minimum, upper), upper)
+                        expected = expected_rng.sample(list(snapshot), count)
+                        actual_rng = RecordingRandom(seed)
+                        actual = sample_previous(snapshot, actual_rng, minimum, maximum)
+                        self.assertEqual(actual, expected)
+                        self.assertEqual(actual_rng.getstate(), expected_rng.getstate())
+                        self.assertIs(actual_rng.population, snapshot)
+
     def test_normalize_output_keeps_one_short_meaning_unit(self):
         from swarm.swarm import normalize_output
 

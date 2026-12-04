@@ -111,7 +111,8 @@ def sample_previous(
     upper = min(maximum, len(previous))
     lower = min(minimum, upper)
     count = rng.randint(lower, upper)
-    return rng.sample(list(previous), count)
+    # run_generation already supplies one immutable tuple for all nodes.
+    return rng.sample(previous if type(previous) is tuple else list(previous), count)
 
 
 def build_node_prompt(original_prompt: str, samples: Sequence[str]) -> str:
@@ -399,7 +400,7 @@ async def run_experiment(
         generation_started = time.perf_counter()
         results = await run_generation(
             original_prompt,
-            tuple(previous_generation),
+            previous_generation,
             settings,
             node_generator,
             rng,
@@ -409,7 +410,7 @@ async def run_experiment(
         )
         current_generation = [result.normalized_output for result in results]
         generations.append(current_generation)
-        previous_generation = list(current_generation)
+        previous_generation = current_generation
         elapsed = time.perf_counter() - generation_started
         generation_elapsed.append(elapsed)
         generation_event = {
